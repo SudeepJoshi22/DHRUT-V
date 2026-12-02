@@ -34,7 +34,9 @@ module retire (
   // To ARF (write-back)
   output logic        o_wb_en,
   output logic [4:0]  o_wb_rd,
-  output logic [31:0] o_wb_data
+  output logic [31:0] o_wb_data,
+  output logic        o_retire_valid,
+  output logic        o_instret_inc
 );
 
   // ───────────────────────────────────────────────
@@ -43,6 +45,16 @@ module retire (
   logic        valid_q;
   uop_t        uop_q;
   logic [31:0] result_q;
+
+  // An explicit counter write replaces that instruction's automatic increment.
+  logic writes_instret;
+  assign writes_instret = (uop_q.opcode == OPCODE_SYSTEM)
+                        && (uop_q.funct3 != 3'b000)
+                        && ((uop_q.imm[11:0] == 12'hB02) ||
+                            (uop_q.imm[11:0] == 12'hB82))
+                        && ((uop_q.funct3[1:0] == 2'b01) || (uop_q.rs1 != 5'd0));
+  assign o_retire_valid = valid_q && !i_stall && !i_flush;
+  assign o_instret_inc = o_retire_valid && !writes_instret;
 
   // i_flush is a synchronous clear, kept out of the async-reset condition --
   // see the note in alu_stage.sv.

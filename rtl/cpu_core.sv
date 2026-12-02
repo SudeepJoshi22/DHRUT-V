@@ -42,8 +42,10 @@ module cpu_core (
   // there is no separate stall wire in either direction any more.
   logic [1:0]  issue_accept_cnt;
   logic [1:0]  decode_pop_cnt;
-  // How many uops actually issued this cycle (0..2) -> minstret.
-  logic [1:0]  issue_instret_cnt;
+  logic [1:0]  instret_cnt;
+  logic        retire_pending;
+  logic        retire0_valid, retire1_valid;
+  logic        retire0_instret, retire1_instret;
 
   // Execution lanes use separate instances to expose scalar monitor signals.
   alu_issue_if alu0_if(clk, rst_n);
@@ -226,6 +228,8 @@ module cpu_core (
     .i_dec_pc               (idg_pc),
     .i_stall                (1'b0),
     .i_flush                (mispredict),
+    .i_retire_pending       (retire_pending),
+    .i_instret_cnt          (instret_cnt),
     .i_wb0_en               (retire0_wb_en),
     .i_wb0_rd               (retire0_wb_rd),
     .i_wb0_data             (retire0_wb_data),
@@ -255,7 +259,6 @@ module cpu_core (
     .o_redirect_pc          (redirect_pc),
     .o_stall_to_decode      (issue_to_decode_stall),
     .o_accept_cnt           (issue_accept_cnt),
-    .o_instret_cnt          (issue_instret_cnt),
     .alu0_if                (alu0_if),
     .alu1_if                (alu1_if),
     .lsu_if                 (lsu_if),
@@ -266,6 +269,11 @@ module cpu_core (
     .i_mdu_ready            (mdu_ready),
     .i_mdu_result_valid     (mdu_result_valid)
   );
+
+  assign instret_cnt = {1'b0, retire0_instret} + {1'b0, retire1_instret};
+  // Active memory/MDU waits already stall Issue; include their completion edges.
+  assign retire_pending = alu0_retire_valid || alu1_retire_valid || lsu_valid
+                        || mdu_result_valid || retire0_valid || retire1_valid;
 
   // BPU update/training port is driven from Issue's actual resolved outcome
   assign bpu_update_taken  = branch_taken;
@@ -341,7 +349,9 @@ module cpu_core (
     .o_retire_fwd_result    (fwd_retire0_data),
     .o_wb_en         (retire0_wb_en),
     .o_wb_rd         (retire0_wb_rd),
-    .o_wb_data       (retire0_wb_data)
+    .o_wb_data       (retire0_wb_data),
+    .o_retire_valid  (retire0_valid),
+    .o_instret_inc   (retire0_instret)
   );
 
   // Retire lane 1 accepts ALU1 only; unused result ports are tied off.
@@ -364,7 +374,9 @@ module cpu_core (
     .o_retire_fwd_result    (fwd_retire1_data),
     .o_wb_en         (retire1_wb_en),
     .o_wb_rd         (retire1_wb_rd),
-    .o_wb_data       (retire1_wb_data)
+    .o_wb_data       (retire1_wb_data),
+    .o_retire_valid  (retire1_valid),
+    .o_instret_inc   (retire1_instret)
   );
 
 `ifdef SIMULATION

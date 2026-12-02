@@ -2,7 +2,7 @@
 
 Queue both accepted decode slots with their PCs and instruction words. Match
 completion PCs against the oldest queued entries, dropping flushed entries.
-Emit completions in program order, followed by younger Issue branch events.
+Branches and MRET complete through ALU0 along with ordinary ALU instructions.
 Dispatched instructions must complete; Issue suppresses wrong-path dispatch.
 Resolve pipeline handles through hier.get_core()."""
 
@@ -210,26 +210,13 @@ class CpuTracer(uvm_component):
             alu0_valid = bool(self._val(getattr(self.core, "alu0_retire_valid", None), 0))
             alu1_valid = bool(self._val(getattr(self.core, "alu1_retire_valid", None), 0))
             lsu_valid = bool(self._val(getattr(self.core, "lsu_valid", None), 0))
-            # BRANCH-opcode uops (is_branch) are resolved entirely inside
-            # ISSUE (rtl/pipeline/issue.sv: alu0_if.m_valid/lsu_if.m_valid
-            # are forced low for is_branch) -- they never reach ALU/LSU, so
-            # they must be captured here via the branch-resolution pulse
-            # (o_update_valid == issue_en0 && buf_uop0_q.is_branch, wired to
-            # bpu_update_valid at cpu_core) or they'd never retire in-trace.
-            branch_valid = bool(self._val(getattr(self.core, "bpu_update_valid", None), 0))
-
-            # Program order within the cycle -- see the module docstring.
-            # ALU0 and LSU are mutually exclusive, so their relative order
-            # here is arbitrary; ALU1 must follow both, and the branch pulse
-            # (a stage earlier, hence a younger bundle) must come last.
+            # ALU0 and LSU are mutually exclusive; ALU1 follows the older lane.
             if alu0_valid:
                 self._retire_from_alu(0)
             if lsu_valid:
                 self._retire_from_lsu()
             if alu1_valid:
                 self._retire_from_alu(1)
-            if branch_valid:
-                self._retire_from_branch()
 
     def _pop_matching(self, pc):
         """Pop the front of the queue up to and including the first entry
@@ -314,22 +301,6 @@ class CpuTracer(uvm_component):
                    opcode, funct3, alu_op, is_immediate, is_branch, is_jump, rs1, rs2,
                    self._extract_imm(uop), store_data=store_data,
                    store_size=store_size)
-
-    def _retire_from_branch(self):
-        issue = self.core.ISSUE
-        pc = self._val(getattr(self.core, "bpu_update_pc", None), 0)
-        entry = self._pop_matching(pc)
-        if entry is None:
-            return
-
-        uop = getattr(issue, "buf_uop0_q", None)
-        opcode, funct3, alu_op, is_immediate, is_branch, is_jump, rs1, rs2 = \
-            self._decode_uop_fields(uop)
-
-        self._emit(entry.pc, entry.instr, 0, False, 0,
-                   False, False, 0,
-                   opcode, funct3, alu_op, is_immediate, is_branch, is_jump, rs1, rs2,
-                   self._extract_imm(uop))
 
     def _decode_uop_fields(self, uop):
         """Pull opcode/funct3/alu_op/is_immediate/is_branch/is_jump/rs1/rs2

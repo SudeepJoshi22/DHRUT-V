@@ -1,6 +1,5 @@
 # Self-checking misa CSR test.
-# misa is fully read-only in this core: RV32 (MXL=01), extension bit 'I'
-# only -> 0x4000_0100. Writes must be silently ignored.
+# misa is read-only: RV32 with the I and M extensions. Writes are ignored.
 .section .text
 .globl _start
 
@@ -8,14 +7,14 @@ _start:
     li x10, 0
 
     csrr t0, misa
-    li   t1, 0x40000100
+    li   t1, 0x40001100
     bne  t0, t1, fail_1
 
     # Attempt to write garbage; value must not change.
     li   t0, 0xFFFFFFFF
     csrw misa, t0
     csrr t0, misa
-    li   t1, 0x40000100
+    li   t1, 0x40001100
     bne  t0, t1, fail_2
 
     csrw misa, x0

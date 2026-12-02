@@ -8,9 +8,7 @@ module csr_unit (
   input  logic        rst_n,
 
   input  logic        i_valid,      // resolve this cycle (Issue's issue_en0)
-  // How many uops issued this cycle (0..2). minstret advances by this, not
-  // by 1: a 2-wide machine issues two instructions in one cycle and a
-  // hardcoded +1 would under-count every paired bundle.
+  // Completed instructions, excluding explicit minstret/minstreth writes.
   input  logic [1:0]  i_instret_cnt,
   input  uop_t         i_uop,        // buffered uop from Issue (opcode/funct3/imm/rs1/is_illegal/instr_bits)
   input  logic [31:0] i_pc,          // PC of i_uop
@@ -25,7 +23,8 @@ module csr_unit (
   // To Issue's mispredict/redirect bus (same signal Issue already uses for
   // branch mispredicts): trap entry or mret firing this cycle.
   output logic        o_redirect_valid,
-  output logic [31:0] o_redirect_pc
+  output logic [31:0] o_redirect_pc,
+  output logic        o_trap_taken
 );
 
   // ───────────────────────────────────────────────
@@ -55,6 +54,7 @@ module csr_unit (
   logic [1:0]  csr_op_kind;      // funct3[1:0]: 01=RW, 10=RS, 11=RC
   logic [31:0] csr_new_val;
   logic        csr_we;
+  logic        csr_write_requested;
   logic [6:0]  csr_rdl_addr;     // RISC-V CSR# -> rtl/csr/csr_regfile.rdl offset (see rtl/csr/README.md)
 
   csr_regfile_gen_pkg::csr_regfile__in_t  csr_hwif_in;
@@ -96,7 +96,7 @@ module csr_unit (
   always_comb begin
     unique case (i_uop.imm[11:0])
       12'h300: csr_rdata_now = {19'b0, 2'b11, 3'b0, csr_hwif_out.mstatus.MPIE.value, 3'b0, csr_hwif_out.mstatus.MIE.value, 3'b0};
-      12'h301: csr_rdata_now = 32'h4000_0100;
+      12'h301: csr_rdata_now = 32'h4000_1100;
       12'h304: csr_rdata_now = {20'b0, csr_hwif_out.mie.MEIE.value, 3'b0, csr_hwif_out.mie.MTIE.value, 3'b0, csr_hwif_out.mie.MSIE.value, 3'b0};
       12'h305: csr_rdata_now = csr_hwif_out.mtvec.MTVEC.value;
       12'h340: csr_rdata_now = csr_hwif_out.mscratch.MSCRATCH.value;
@@ -125,13 +125,15 @@ module csr_unit (
     endcase
   end
 
-  assign overall_illegal = i_uop.is_illegal || (is_csr_form && csr_addr_invalid);
+  assign overall_illegal = i_uop.is_illegal || (is_csr_form && csr_addr_invalid)
+                         || (csr_write_requested && (i_uop.imm[11:10] == 2'b11));
   // CSRRW(I) always writes; CSRRS/C(I) only write when the source is non-zero
   // (register rs1 != x0, or a non-zero uimm — both share the rs1 encoding field).
-  assign csr_we = i_valid && is_csr_form && !csr_addr_invalid &&
-                  ((csr_op_kind == 2'b01) || (i_uop.rs1 != 5'd0));
+  assign csr_write_requested = is_csr_form &&
+                              ((csr_op_kind == 2'b01) || (i_uop.rs1 != 5'd0));
+  assign csr_we = i_valid && csr_write_requested && !overall_illegal;
 
-  assign o_dispatch_valid = is_csr_form && !csr_addr_invalid;
+  assign o_dispatch_valid = is_csr_form && !overall_illegal;
   assign o_rdata           = csr_rdata_now;
 
   // ───────────────────────────────────────────────
@@ -175,19 +177,15 @@ module csr_unit (
   assign csr_mepc_out    = {csr_hwif_out.mepc.MEPC_HI.value, 2'b00};
 
   assign o_redirect_valid = trap_taken || mret_taken;
+  assign o_trap_taken     = trap_taken;
   assign o_redirect_pc    = trap_taken ? csr_trap_target :
                              mret_taken ? csr_mepc_out : 32'b0;
 
   // ───────────────────────────────────────────────
-  // Hardware-side (trap entry / mret / counters) writes into the generated
-  // block's per-field next/we ports. Priority vs. a same-cycle SW write is
-  // SW-checked-first in PeakRDL's generated logic (see rtl/csr/README.md) -
-  // currently moot since Issue resolves one uop/cycle, so a CSR write and a
-  // trap/mret/counter-tick on the same field can't coincide except for the
-  // counters, where SW winning that one cycle is the desired behavior.
+  // Trap entry, MRET and counters drive the generated hardware write ports.
+  // Software writes take priority over hardware updates to the same field.
   // ───────────────────────────────────────────────
-  // 33-bit so the carry out of minstret is a real bit rather than an
-  // equality test against 0xFFFF_FFFF - see the minstret block below.
+  // Include carry when both retire lanes increment the counter.
   logic [32:0] minstret_sum;
   assign minstret_sum = {1'b0, csr_hwif_out.minstret.MINSTRET.value} +
                         {31'b0, i_instret_cnt};
@@ -223,12 +221,7 @@ module csr_unit (
     csr_hwif_in.mcycleh.MCYCLEH.next = csr_hwif_out.mcycleh.MCYCLEH.value +
                                         ((csr_hwif_out.mcycle.MCYCLE.value == 32'hFFFF_FFFF) ? 32'd1 : 32'd0);
 
-    // minstret(h): advances by the number of uops issued this cycle (see
-    // i_instret_inc note in rtl/csr/csr_regfile.rdl - approximates retire,
-    // not a true pulse). The carry into minstreth comes from a real 33-bit
-    // sum rather than an equality test: at 2-wide the counter can step
-    // straight OVER the wrap value (0xFFFF_FFFF + 2), and testing for an
-    // exact match would miss it and lose 2^32 counts.
+    // Both retire lanes contribute; the 33-bit sum preserves carry on +2.
     csr_hwif_in.minstret.MINSTRET.we      = (i_instret_cnt != 2'd0);
     csr_hwif_in.minstret.MINSTRET.next    = minstret_sum[31:0];
     csr_hwif_in.minstreth.MINSTRETH.we    = (i_instret_cnt != 2'd0);

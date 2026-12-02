@@ -16,6 +16,8 @@ module issue_stage (
   // Stall & flush from downstream
   input logic i_stall,
   input logic i_flush,
+  input logic        i_retire_pending,
+  input logic [1:0]  i_instret_cnt,
 
   // From the two Retire lanes (write-back to ARF)
   input logic        i_wb0_en,
@@ -60,8 +62,6 @@ module issue_stage (
   output logic o_stall_to_decode,
   // How many of decode's slots were consumed this cycle (0..2)
   output logic [1:0] o_accept_cnt,
-  // How many uops issued this cycle (0..2), for minstret
-  output logic [1:0] o_instret_cnt,
 
   // Issued to the two ALUs
   alu_issue_if.issuer alu0_if,
@@ -103,7 +103,14 @@ module issue_stage (
   // FUTURE: || alu_stall || fpu_stall || vec_stall
 
   logic operands_ready;
-  assign operands_ready = !downstream_stall;
+  logic instret_access, instret_stall;
+  assign instret_access = buf_valid0_q && (buf_uop0_q.opcode == OPCODE_SYSTEM)
+                       && (buf_uop0_q.funct3 != 3'b000)
+                       && ((buf_uop0_q.imm[11:0] == 12'hB02) ||
+                           (buf_uop0_q.imm[11:0] == 12'hB82));
+  // Counter CSR reads/writes observe every older completion, including x0/stores.
+  assign instret_stall = instret_access && i_retire_pending;
+  assign operands_ready = !downstream_stall && !instret_stall;
 
   // ───────────────────────────────────────────────
   // 2. Pairing decision (combinational, on Decode's bundle)
@@ -144,7 +151,6 @@ module issue_stage (
                      && (!buf_valid0_q || dispatch_en);
 
   assign o_accept_cnt  = latch_new ? (pair_ok ? 2'd2 : 2'd1) : 2'd0;
-  assign o_instret_cnt = {1'b0, issue_en0} + {1'b0, issue_en1};
 
   // Flush invalidates both buffer slots synchronously.
   always_ff @(posedge clk or negedge rst_n) begin
@@ -440,19 +446,21 @@ module issue_stage (
   logic [31:0] csr_rdata_now;
   logic        csr_redirect_valid;
   logic [31:0] csr_redirect_pc;
+  logic        csr_trap_taken;
 
   csr_unit CSR_UNIT (
     .clk              (clk),
     .rst_n            (rst_n),
     .i_valid          (issue_en0),
-    .i_instret_cnt    (o_instret_cnt),
+    .i_instret_cnt    (i_instret_cnt),
     .i_uop            (buf_uop0_q),
     .i_pc             (buf_pc0_q),
     .i_rs1_data       (fwd_rs1_0),
     .o_dispatch_valid (csr_dispatch_valid),
     .o_rdata          (csr_rdata_now),
     .o_redirect_valid (csr_redirect_valid),
-    .o_redirect_pc    (csr_redirect_pc)
+    .o_redirect_pc    (csr_redirect_pc),
+    .o_trap_taken     (csr_trap_taken)
   );
 
   // CSR trap/mret redirect takes priority (mutually exclusive with
@@ -463,7 +471,7 @@ module issue_stage (
   // ───────────────────────────────────────────────
   // 8. Dispatch
   // ───────────────────────────────────────────────
-  // Lane 0: ALU0, or the LSU, or resolved in place (branch / trap).
+  // Successful control-flow instructions pass through ALU0 for retirement.
   always_comb begin
     alu0_if.m_valid = 1'b0;
     lsu_if.m_valid  = 1'b0;
@@ -480,23 +488,19 @@ module issue_stage (
     lsu_if.m_addr_base  = op1_0;
     lsu_if.m_store_data = op2_0;
 
-    if (dispatch_en) begin
+    if (dispatch_en && !csr_trap_taken) begin
       if (buf_uop0_q.is_load || buf_uop0_q.is_store) begin
         lsu_if.m_valid = 1'b1;
         alu0_if.m_valid = 1'b0;
         lsu_if.m_uop   = buf_uop0_q;
       end
       else if (buf_uop0_q.is_branch) begin
-        // Branches resolved here, no need to dispatch
-        alu0_if.m_valid = 1'b0;
-        lsu_if.m_valid  = 1'b0;
+        alu0_if.m_valid = 1'b1;
+        alu0_if.m_uop   = buf_uop0_q;
       end
       else if (buf_uop0_q.opcode == OPCODE_SYSTEM) begin
-        // CSR read result (old value) passed through the ALU as op1+0, so it
-        // reaches Retire/write-back via the existing ALU path. ECALL/EBREAK/
-        // MRET/illegal-instruction never write rd — resolved purely via the
-        // trap/mret redirect above, nothing to dispatch.
-        if (csr_dispatch_valid) begin
+        // CSR reads return the old value; MRET retires without writing rd.
+        if (csr_dispatch_valid || csr_redirect_valid) begin
           alu0_if.m_valid = 1'b1;
           alu0_if.m_uop   = buf_uop0_q;
           alu0_if.m_op1   = csr_rdata_now;

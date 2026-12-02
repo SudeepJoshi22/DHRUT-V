@@ -653,7 +653,7 @@ module csr_regfile_gen (
             readback_data_var[12:11] = 2'h3;
         end
         if(rd_mux_addr == 7'h4) begin
-            readback_data_var[31:0] = 32'h40000100;
+            readback_data_var[31:0] = 32'h40001100;
         end
         if(rd_mux_addr == 7'h8) begin
             readback_data_var[3] = field_storage.mie.MSIE.value;
