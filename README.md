@@ -224,6 +224,9 @@ DHRUT-V/
 - [x] **Architectural verification**: RV32I, RV32M, RV32I hints and machine-mode
       ECALL/EBREAK checked against Spike. PMP and misalignment traps are excluded.
       See [RISCOF coverage and commands](tools/riscof/README.md).
+- **Random verification**: bounded riscv-dv arithmetic and mixed memory/branch
+      programs are checked against Spike using final register/data signatures.
+      See [random verification](tools/RANDOM_VERIFICATION.md).
 - [x] **CSR Support (Zicsr), M-mode**: RDL-generated, with directed CSR/trap
       tests and upstream ECALL/EBREAK signature checks. The installed architectural
       suite has no standalone Zicsr tests.
