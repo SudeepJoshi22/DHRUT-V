@@ -28,6 +28,9 @@ class spike(pluginTemplate):
             raise SystemExit(1)
         self.dut_exe = os.path.join(config['PATH'] if 'PATH' in config else "","spike")
         self.num_jobs = str(config['jobs'] if 'jobs' in config else 1)
+        self.timeout = int(config.get('timeout', 30))
+        if self.timeout <= 0:
+            raise ValueError('Spike timeout must be positive')
         self.pluginpath=os.path.abspath(config['pluginpath'])
         self.isa_spec = os.path.abspath(config['ispec'])
         self.platform_spec = os.path.abspath(config['pspec'])
@@ -48,17 +51,8 @@ class spike(pluginTemplate):
     def build(self, isa_yaml, platform_yaml):
       ispec = utils.load_yaml(isa_yaml)['hart0']
       self.xlen = ('64' if 64 in ispec['supported_xlen'] else '32')
-      self.isa = 'rv' + self.xlen
-      if "I" in ispec["ISA"]:
-          self.isa += 'i'
-      if "M" in ispec["ISA"]:
-          self.isa += 'm'
-      if "F" in ispec["ISA"]:
-          self.isa += 'f'
-      if "D" in ispec["ISA"]:
-          self.isa += 'd'
-      if "C" in ispec["ISA"]:
-          self.isa += 'c'
+      self.isa = ispec['ISA'].lower()
+      self.isa = re.sub(r'(?<!_)zicsr', '_zicsr', self.isa)
       self.compile_cmd = self.compile_cmd+' -mabi='+('lp64 ' if 64 in ispec['supported_xlen'] else 'ilp32 ')
 
     def runTests(self, testList):
@@ -67,33 +61,40 @@ class spike(pluginTemplate):
       if os.path.exists(mk):
           os.remove(mk)
       self.make = utils.makeUtil(makefilePath=mk)
-      self.make.makeCommand = "make -k -j" + self.num_jobs
+      self.make.makeCommand = "make -j" + self.num_jobs
 
       for testname in testList:
           testentry = testList[testname]
           test = testentry['test_path']
           test_dir = testentry['work_dir']
 
-          elf = 'my.elf'
+          elf = 'spike.elf'
           sig_file = os.path.join(test_dir, self.name[:-1] + ".signature")
+          if os.path.exists(sig_file):
+              os.remove(sig_file)
 
-          compile_macros = ' -D' + " -D".join(testentry['macros'])
-          cmd = self.compile_cmd.format(testentry['isa'].lower(), test, elf, compile_macros)
+          compile_macros = ' '.join(shlex.quote('-D' + macro) for macro in testentry['macros'])
+          cmd = self.compile_cmd.format(testentry['isa'].lower(), shlex.quote(test), elf, compile_macros)
           if self.target_run:
-            # set up the simulation command. Template is for spike. Please change.
-            # Added -l for log/trace and --log-commits for detailed register/memory activity
-            simcmd = self.dut_exe + ' -l --log-commits --isa={0} +signature={1} +signature-granularity=4 {2} 2> spike.log'.format(self.isa, sig_file, elf)
+            simcmd = (
+                f'timeout {self.timeout} {shlex.quote(self.dut_exe)} -l --log-commits '
+                f'--isa={shlex.quote(self.isa)} --priv=m '
+                f'+signature={shlex.quote(sig_file)} +signature-granularity=4 {elf} '
+                f'2> spike.log && test -s {shlex.quote(sig_file)}'
+            )
           else:
             simcmd = 'echo "NO RUN"'
 
           # concatenate all commands that need to be executed within a make-target.
-          execute = '@cd {0}; {1}; {2};'.format(testentry['work_dir'], cmd, simcmd)
+          execute = '@set -eu; cd {0}; {1}; {2}'.format(shlex.quote(test_dir), cmd, simcmd)
 
           # create a target in the file.
           self.make.add_target(execute)
 
       # execute all the targets in the makefile.
-      self.make.execute_all(self.work_dir)
+      result = self.make.execute_all(self.work_dir, timeout=max(300, len(testList) * (self.timeout + 30)))
+      if result != 0:
+          raise RuntimeError(f'Spike build/run failed with status {result}')
 
       # if target runs are not required then we simply exit as this point after running all
       # the makefile targets.

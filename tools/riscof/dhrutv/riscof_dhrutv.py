@@ -27,6 +27,8 @@ class dhrutv(pluginTemplate):
             raise SystemExit(1)
         self.dut_exe = os.path.join(config['PATH'] if 'PATH' in config else "","spike")
         self.num_jobs = str(config['jobs'] if 'jobs' in config else 1)
+        if self.num_jobs != '1':
+            raise ValueError('DHRUT-V uses a shared simulator build; set jobs=1')
         self.pluginpath=os.path.abspath(config['pluginpath'])
         self.isa_spec = os.path.abspath(config['ispec'])
         self.platform_spec = os.path.abspath(config['pspec'])
@@ -69,6 +71,7 @@ class dhrutv(pluginTemplate):
         make.makeCommand = "make -k -j" + self.num_jobs
     
         pyuvm_makefile = os.path.abspath(os.path.join(self.pluginpath, "..", "..", "pyUVM", "Makefile"))
+        sim_build = os.path.join(self.work_dir, "sim_build")
     
         objcopy = "riscv-none-elf-objcopy"
         objdump = "riscv-none-elf-objdump"
@@ -83,6 +86,10 @@ class dhrutv(pluginTemplate):
             hexfile = "my.hex"
             disfile = "my.dis"
             sig_file = os.path.join(test_dir, self.name[:-1] + ".signature")
+            for artifact in (elf, hexfile, disfile, sig_file, "results.xml"):
+                path = os.path.join(test_dir, artifact)
+                if os.path.exists(path):
+                    os.remove(path)
             compile_macros = " -D" + " -D".join(testentry["macros"])
     
             compile_cmd = self.compile_cmd.format(
@@ -94,22 +101,22 @@ class dhrutv(pluginTemplate):
             
             # 1. Run compilation immediately so we can extract symbols in Python
             logger.info(f"Compiling {testname}")
-            utils.shellCommand(compile_cmd).run(cwd=test_dir)
+            subprocess.run(shlex.split(compile_cmd), cwd=test_dir, check=True,
+                           timeout=120)
             
             # 2. Extract symbols in Python for logging
-            def get_symbol(sym, elf_path):
-                cmd = f"{nm} -n {elf_path} | awk '$3==\"{sym}\" {{print \"0x\"$1}}'"
-                try:
-                    res = subprocess.check_output(cmd, shell=True, cwd=test_dir).decode().strip()
-                    return res if res else "NOT_FOUND"
-                except:
-                    return "ERROR"
-
             elf_abs = os.path.join(test_dir, elf)
-            sig_begin = get_symbol("begin_signature", elf_abs)
-            sig_end = get_symbol("end_signature", elf_abs)
-            tohost_addr = get_symbol("tohost", elf_abs)
-            timeout = 50000
+            symbols = {}
+            for line in subprocess.check_output([nm, "-n", elf_abs], text=True).splitlines():
+                fields = line.split()
+                if len(fields) == 3:
+                    symbols[fields[2]] = int(fields[0], 16)
+            sig_begin = hex(symbols["begin_signature"])
+            sig_end = hex(symbols["end_signature"])
+            tohost_addr = hex(symbols["tohost"])
+            if symbols["end_signature"] <= symbols["begin_signature"]:
+                raise ValueError(f"Invalid signature range in {elf_abs}")
+            timeout = int(os.getenv("CYCLE_TIMEOUT", "50000"))
 
             # Remaining commands for the Makefile
             objcopy_cmd = f"{objcopy} -O verilog {shlex.quote(elf)} {shlex.quote(hexfile)}"
@@ -140,20 +147,29 @@ class dhrutv(pluginTemplate):
                     f"export SIGNATURE_FILE={shlex.quote(sig_file)}; "
                     f"export COCOTB_LOG_LEVEL=WARNING; "
                     f"export WAVES=0; export CPU_TRACE=0; "
-                    f"export PYTHONPATH={repo_root}/test_bench:$$PYTHONPATH; "
-                    f"make -f {shlex.quote(pyuvm_makefile)} SIM=verilator LOG_LEVEL=WARNING COCOTB_TEST_MODULES=run_test"
+                    f"export PYTHONPATH={shlex.quote(repo_root + '/test_bench')}:$$PYTHONPATH; "
+                    f"make -f {shlex.quote(pyuvm_makefile)} SIM=verilator "
+                    f"SIM_BUILD={shlex.quote(sim_build)} LOG_LEVEL=WARNING "
+                    f"COCOTB_TEST_MODULES=run_test > rtl.log 2>&1"
                 )
             else:
                 simcmd = 'echo "NO RUN"'
     
             execute = (
-                f"@cd {shlex.quote(test_dir)}; "
+                f"@set -e; cd {shlex.quote(test_dir)}; "
                 f"{objcopy_cmd}; "
                 f"{objdump_cmd}; "
                 f"{simcmd};"
             )
             make.add_target(execute)
     
-        make.execute_all(self.work_dir)
+        status = make.execute_all(self.work_dir, timeout=3600)
+        if status:
+            raise RuntimeError(f"DUT suite failed (make status {status}); inspect per-test rtl.log")
+        if self.target_run:
+            for testentry in testList.values():
+                signature = os.path.join(testentry["work_dir"], self.name[:-1] + ".signature")
+                if not os.path.isfile(signature) or os.path.getsize(signature) == 0:
+                    raise RuntimeError(f"Missing DUT signature: {signature}")
         if not self.target_run:
             raise SystemExit(0)

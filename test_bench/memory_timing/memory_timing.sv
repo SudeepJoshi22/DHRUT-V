@@ -14,8 +14,12 @@ module memory_timing;
   assign ref_d.m_flush=dmem_if.m_flush;
   assign ref_d.m_wdata=dmem_if.m_wdata;
   assign ref_d.m_wstrb=dmem_if.m_wstrb;
-  bram_slave #(.DATA_W(64),.DEPTH(16),.WRITABLE(0),.INIT_FILE("imem.hex")) IMEM(clk,rst_n,ref_i);
-  bram_slave #(.DEPTH(32),.INIT_FILE("dmem.hex")) DMEM(clk,rst_n,ref_d);
+  bram_slave #(.DATA_W(64),.DEPTH(16),.WRITABLE(0),.INIT_FILE("imem.hex")) IMEM(
+    .clk(clk), .rst_n(rst_n), .bus(ref_i),
+    .loading(1'b0), .ld_en(1'b0), .ld_addr(32'b0), .ld_data(8'b0));
+  bram_slave #(.DEPTH(32),.INIT_FILE("dmem.hex")) DMEM(
+    .clk(clk), .rst_n(rst_n), .bus(ref_d),
+    .loading(1'b0), .ld_en(1'b0), .ld_addr(32'b0), .ld_data(8'b0));
 
   // Clocked masters expose simulator scheduling differences: requests change
   // in the same NBA update as the CPU's real fetch/LSU outputs.
@@ -47,6 +51,10 @@ module memory_timing;
   assign edge_ref_d.m_flush = edge_d.m_flush;
   assign edge_ref_d.m_wdata = edge_d.m_wdata;
   assign edge_ref_d.m_wstrb = edge_d.m_wstrb;
-  bram_slave #(.DATA_W(64),.DEPTH(16),.WRITABLE(0),.INIT_FILE("imem.hex")) EDGE_IMEM(clk,rst_n,edge_ref_i);
-  bram_slave #(.DEPTH(32),.INIT_FILE("dmem.hex")) EDGE_DMEM(clk,rst_n,edge_ref_d);
+  bram_slave #(.DATA_W(64),.DEPTH(16),.WRITABLE(0),.INIT_FILE("imem.hex")) EDGE_IMEM(
+    .clk(clk), .rst_n(rst_n), .bus(edge_ref_i),
+    .loading(1'b0), .ld_en(1'b0), .ld_addr(32'b0), .ld_data(8'b0));
+  bram_slave #(.DEPTH(32),.INIT_FILE("dmem.hex")) EDGE_DMEM(
+    .clk(clk), .rst_n(rst_n), .bus(edge_ref_d),
+    .loading(1'b0), .ld_en(1'b0), .ld_addr(32'b0), .ld_data(8'b0));
 endmodule

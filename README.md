@@ -221,8 +221,12 @@ DHRUT-V/
 - [x] Full RV32I Base ISA Support.
 - [x] Early Branch/Jump resolution.
 - [x] Basic pyUVM Verification Infrastructure.
-- [x] Full compliance with RV32I_m RISCOF tests.
-- [x] **CSR Support (Zicsr), M-mode**: implemented, RDL-generated, directed-test-verified (riscof compliance pending).
+- [x] **Architectural verification**: RV32I, RV32M, RV32I hints and machine-mode
+      ECALL/EBREAK checked against Spike. PMP and misalignment traps are excluded.
+      See [RISCOF coverage and commands](tools/riscof/README.md).
+- [x] **CSR Support (Zicsr), M-mode**: RDL-generated, with directed CSR/trap
+      tests and upstream ECALL/EBREAK signature checks. The installed architectural
+      suite has no standalone Zicsr tests.
 - [x] **2-wide superscalar**: dual decode, dual issue, dual retire, age-ordered
       forwarding, per-register scoreboard.
 - [x] **Branch prediction**: BTB with 2-bit counters plus a return-address stack.

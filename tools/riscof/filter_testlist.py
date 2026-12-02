@@ -1,28 +1,44 @@
 #!/usr/bin/env python3
-"""Filter a riscof test_list.yaml down to tests DHRUT-V can actually pass.
+"""Select RV32I including hints, RV32M and machine-mode ECALL/EBREAK tests.
 
-Excludes:
-  - rv32i_m/pmp/*        - no PMP CSRs implemented (only gated on Zicsr in
-                            the arch-test suite's RVTEST_ISA tags, not a
-                            real PMP capability marker - see rtl/csr/README.md
-                            / the M7 CSR plan for why Zicsr is declared)
-  - misalign*.S          - misaligned-access trapping (branch/jal/jalr/
-                            load/store) isn't implemented
+PMP and misalignment trapping are outside the implemented platform contract.
+The installed architecture-test revision has no standalone Zicsr suite.
 
 Usage:
     python3 tools/riscof/filter_testlist.py <in_test_list.yaml> <out_test_list.yaml>
 """
 import sys
+from collections import Counter
+from pathlib import PurePath
 import yaml
 
 
-def is_excluded(test_path: str) -> bool:
-    if "/pmp/" in test_path:
-        return True
-    filename = test_path.rsplit("/", 1)[-1]
+def exclusion_reason(test_path: str):
+    parts = PurePath(test_path).parts
+    filename = parts[-1]
+    if 'pmp' in parts or 'vm_pmp' in parts:
+        return 'PMP is not implemented'
     if filename.startswith("misalign"):
-        return True
-    return False
+        return 'misalignment traps are not implemented'
+    if 'rv32i_m' not in parts:
+        return 'outside the RV32 suite'
+    extension = parts[parts.index('rv32i_m') + 1]
+    if extension in ('I', 'M', 'hints'):
+        return None
+    if extension == 'privilege' and filename in ('ecall.S', 'ebreak.S'):
+        return None
+    return f'outside the supported I/hints/M/ECALL/EBREAK selection: {extension}'
+
+
+def is_excluded(test_path: str) -> bool:
+    return exclusion_reason(test_path) is not None
+
+
+def print_exclusions(test_paths):
+    reasons = Counter(filter(None, (exclusion_reason(path) for path in test_paths)))
+    for reason, count in sorted(reasons.items()):
+        print(f'  Excluded {count}: {reason}')
+    print('  Scope excludes PMP, misalignment traps and unsupported extensions.')
 
 
 def main():
@@ -39,6 +55,7 @@ def main():
 
     excluded_count = len(full) - len(filtered)
     print(f"{len(full)} tests -> {len(filtered)} tests ({excluded_count} excluded)")
+    print_exclusions(full)
 
     with open(out_path, "w") as f:
         yaml.dump(filtered, f, default_flow_style=False)

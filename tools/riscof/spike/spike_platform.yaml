@@ -1,10 +1,11 @@
 mtime:
-  implemented: true
-  address: 0xbff8
+  implemented: false
+  address: 0x0
 mtimecmp:
-  implemented: true
-  address: 0x4000
+  implemented: false
+  address: 0x0
+reset:
+  address: 0x80000000
+# Schema placeholder; the DUT has no NMI input and no NMI tests are selected.
 nmi:
   label: nmi_vector
-reset:
-  label: reset_vector

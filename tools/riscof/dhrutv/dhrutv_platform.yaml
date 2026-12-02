@@ -1,11 +1,8 @@
-# dhrutv_platform.yaml
 reset:
-  address: 0x80000000   # your TB start PC
-
-# If you don't implement NMI yet, either remove this whole node
-# or specify only ONE of label/address.
+  address: 0x80000000
+# Schema placeholder; the DUT has no NMI input and no NMI tests are selected.
 nmi:
-  label: nmi_vector      # OR: address: 0xXXXXXXXX, but not both
+  label: nmi_vector
 
 mtime:
   implemented: false

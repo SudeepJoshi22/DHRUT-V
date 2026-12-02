@@ -1,46 +1,30 @@
 #!/usr/bin/env bash
 # tools/riscof/run_subset.sh
 #
-# Run a SUBSET of the riscof RV32I compliance suite in one riscof
-# invocation. The full regression is the authoritative gate, but it is far
-# too slow to sit in a per-change dev loop; this gives a fast, targeted
-# signal during development. Run the full suite (tools/riscof/config.ini)
-# before declaring a feature done.
+# Run supported RISCOF tests, selected by group or instruction-name prefix.
 #
 # Usage:
 #   ./run_subset.sh branch            # preset group (see GROUPS below)
+#   ./run_subset.sh privilege         # ECALL and EBREAK
+#   ./run_subset.sh hints             # RV32I instructions with rd=x0
+#   ./run_subset.sh all               # supported I + hints + M + ECALL/EBREAK
 #   ./run_subset.sh jal jalr beq      # explicit test-name prefixes
 #   ./run_subset.sh --list            # show preset groups
 #
 # Test names are matched as prefixes, so "beq" picks up beq-01.S etc.
 
-set -e
+set -euo pipefail
 
 cd "$(dirname "$0")"
 
 CONFIG="config.ini"
-# Where the riscv-arch-test suite lives.
-#
-# tools/riscof/riscv-arch-test is a gitlink with no .gitmodules entry, so a
-# fresh clone gets an EMPTY DIRECTORY and riscof cannot run at all. Point
-# ARCH_TEST at a checkout elsewhere instead:
-#
-#   ARCH_TEST=~/github/DHRUT-V/tools/riscof/riscv-arch-test ./run_subset.sh m
-#
-# Do NOT symlink a checkout in as tools/riscof/riscv-arch-test: `git add`
-# replaces the gitlink with a symlink and commits an absolute path that is
-# only valid on one machine. That happened once already.
+# Point ARCH_TEST at an installed checkout if the local gitlink is empty.
 ARCH_TEST="${ARCH_TEST:-riscv-arch-test}"
 
-# The arch-test tree splits by extension: .../rv32i_m/I/src for the base
-# integer tests, .../rv32i_m/M/src for multiply/divide. SUITE is therefore
-# chosen per group below rather than fixed.
-SUITE_I="$ARCH_TEST/riscv-test-suite/rv32i_m/I/src"
-SUITE_M="$ARCH_TEST/riscv-test-suite/rv32i_m/M/src"
-SUITE="$SUITE_I"
+SUITE="$ARCH_TEST/riscv-test-suite/rv32i_m"
 ENV="$ARCH_TEST/riscv-test-suite/env"
-WORK_DIR="riscof_work"
-TMP_YAML="subset_test.yaml"
+WORK_DIR="${WORK_DIR:-riscof_work}"
+TMP_YAML="$WORK_DIR/selected_tests.yaml"
 
 # Preset groups, keyed to the part of the pipeline a change touches.
 # Keep these small - the point is a fast loop, not coverage.
@@ -50,10 +34,8 @@ group_alu="add addi sub and andi or ori xor xori slt slti sltu sltiu"
 group_shift="sll slli srl srli sra srai"
 group_upper="lui auipc"
 group_smoke="add addi jal beq lw sw"
-# RV32M. Lives in a different suite directory, so selecting this group also
-# switches SUITE below. Requires ISA: RV32IMZicsr in dhrutv/dhrutv_isa.yaml,
-# or riscof will not generate these tests at all.
 group_m="mul mulh mulhsu mulhu div divu rem remu"
+group_privilege="ecall ebreak"
 
 if [ $# -lt 1 ] || [ "$1" = "--list" ]; then
     echo "Preset groups:"
@@ -64,6 +46,9 @@ if [ $# -lt 1 ] || [ "$1" = "--list" ]; then
     echo "  shift   : $group_shift"
     echo "  upper   : $group_upper"
     echo "  m       : $group_m"
+    echo "  hints   : RV32I hint instructions"
+    echo "  privilege: $group_privilege"
+    echo "  all     : supported I + hints + M + ECALL/EBREAK (no PMP/misalignment traps)"
     echo
     echo "Usage: $0 <group|test names...>"
     exit 0
@@ -77,8 +62,18 @@ case "$1" in
     alu)    TESTS="$group_alu" ;;
     shift)  TESTS="$group_shift" ;;
     upper)  TESTS="$group_upper" ;;
-    m)      TESTS="$group_m"; SUITE="$SUITE_M" ;;
+    m)      TESTS="$group_m" ;;
+    privilege) TESTS="$group_privilege" ;;
+    all|hints) TESTS="*" ;;
     *)      TESTS="$*" ;;
+esac
+
+case "$1" in
+    m) SUITE="$SUITE/M/src" ;;
+    hints) SUITE="$SUITE/hints/src" ;;
+    privilege) SUITE="$SUITE/privilege/src" ;;
+    smoke|branch|mem|alu|shift|upper) SUITE="$SUITE/I/src" ;;
+    *) ;;
 esac
 
 if [ -f "../../venv/bin/activate" ]; then
@@ -101,26 +96,25 @@ echo "▶ Generating/Updating master test list..."
 riscof testlist --config "$CONFIG" --suite "$SUITE" --env "$ENV" --work-dir "$WORK_DIR"
 
 echo "▶ Selecting matching tests..."
-TESTS="$TESTS" python3 <<'EOF'
+TESTS="$TESTS" WORK_DIR="$WORK_DIR" TMP_YAML="$TMP_YAML" python3 <<'EOF'
 import os
 import sys
 import yaml
+from filter_testlist import is_excluded, print_exclusions
 
 wanted = os.environ["TESTS"].split()
 
-with open("riscof_work/test_list.yaml") as f:
+with open(os.path.join(os.environ['WORK_DIR'], 'test_list.yaml')) as f:
     full_list = yaml.safe_load(f)
 
 selected = {}
 for path, data in full_list.items():
     name = path.rsplit("/", 1)[-1]
     stem = name[:-2] if name.endswith(".S") else name
-    # prefix match so "beq" selects beq-01, and exclude what the DUT
-    # can't support (mirrors filter_testlist.py's exclusions)
-    if "/pmp/" in path or name.startswith("misalign"):
+    if is_excluded(path):
         continue
     for w in wanted:
-        if stem == w or stem.startswith(w + "-"):
+        if w == '*' or stem == w or stem.startswith(w + "-"):
             selected[path] = data
             break
 
@@ -131,12 +125,18 @@ if not selected:
 for p in sorted(selected):
     print(f"   • {p.rsplit('/', 1)[-1]}")
 print(f"   ({len(selected)} tests)")
+print_exclusions(full_list)
 
-with open("subset_test.yaml", "w") as f:
+with open(os.environ['TMP_YAML'], "w") as f:
     yaml.dump(selected, f)
 EOF
+
+if [ "${LIST_ONLY:-0}" = "1" ]; then
+    echo "Selection saved to $TMP_YAML; LIST_ONLY=1 skips execution."
+    exit 0
+fi
 
 echo "▶ Running RISCOF subset..."
 riscof run --no-browser --config "$CONFIG" --testfile "$TMP_YAML" --suite "$SUITE" --env "$ENV" --work-dir "$WORK_DIR"
 
-echo "✔ Subset finished. (Full regression is still the gate before declaring a feature done.)"
+echo "✔ RISCOF selection finished. See $WORK_DIR/report.html for results."
