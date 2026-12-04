@@ -107,7 +107,7 @@ Setup script for Ubuntu/Debian systems:
 
 ```bash
 # Clone the repo
-git clone https://github.com/SudeepSnd/DHRUT-V.git
+git clone https://github.com/SudeepJoshi22/DHRUT-V.git
 cd DHRUT-V
 
 # Run the installer (installs toolchain, spike, verilator, and venv)
