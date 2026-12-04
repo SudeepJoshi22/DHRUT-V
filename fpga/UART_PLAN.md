@@ -1,6 +1,6 @@
 # UART and serial program loading
 
-Stage 2 implementation: 32 KB instruction RAM + 32 KB data RAM, UART MMIO,
+The FPGA top integrates 32 KB instruction and data RAM, UART MMIO,
 hardware loader, benchmark printing, and laptop upload/capture. Board validation
 and iteration sweeps remain separate from simulation results.
 

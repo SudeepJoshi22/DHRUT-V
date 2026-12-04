@@ -246,62 +246,24 @@ Save the log when you care about the result --
 `make check ... 2>&1 | tee check.log`. Reconstructing a synthesis result from a
 168 MB netlist because no log was kept is not fun.
 
-## Stage 2 hardware benchmarking progress
+## Implementation and validation status
 
-Instruction and data memory defaults are now **32 KB each**. `mkmem.py` checks
-the image against both capacities and checks ELF `_ebss`, `_end` and
-`_stack_top` when present. It rejects a lone out-of-range address even when no
-second address collides with its wrapped index. `make mem` changes now
-invalidate the synthesized CPU netlist.
+The CPU wrapper uses 32 KB instruction and data memories, a UART and a checked
+serial loader. The loader accepts an ELF image into both memories after reset,
+then starts the CPU. Invalid or interrupted uploads leave the CPU stopped until
+reset. The baked program starts after a 500 ms loader timeout.
 
-The CPU dmem bus splits RAM and MMIO requests. The UART occupies `0x1000_0000`
-through `0x1000_0008`, and software reports completion at `0x1000_000c`. The
-hardware loader holds the CPU in reset, accepts a checked binary into both
-memories, and then starts the CPU. A 500 ms timeout runs the baked fallback
-image; a partial or invalid upload cannot execute.
+The current routed CoreMark-image build uses `-nowidelut`, maps 17,054 LUT4,
+32 BSRAM blocks and 3,929 FF, and reaches 28.33 MHz against the 27 MHz target.
+These figures describe that build. Recheck the final place-and-route report for
+each RTL or build-setting change.
 
-The one-iteration Dhrystone and CoreMark images fit, with stack tops
-`0x80007040` and `0x80005840` respectively. With the CoreMark image, integrated
-Gowin synthesis (`-nowidelut`, 2026-09-19) uses:
-
-| Resource | Used | Device capacity |
-|---|---:|---:|
-| LUT4 | 17,054 | 20,736 |
-| ALU | 1,472 | 15,552 |
-| FF | 3,929 | 15,552 |
-| RAM16SDP4 | 17 | 648 |
-| BSRAM | 32 | 46 |
-
-The fully routed build reaches **28.33 MHz Fmax and passes the 27 MHz board
-constraint**. The placer estimate was only 25.75 MHz; the final routed timing
-report is authoritative. Do not flash a build whose final report says
-`FAIL at 27.00 MHz`.
-
-Fast checks from the repository root, with the usual venv/toolchain active:
-
-```bash
-make -C fpga verify-mem
-make -C fpga verify-bram BRAM_TEST=dhrystone_edgefix EXPECTED_CYCLES=759
-make -C fpga verify-bram BRAM_TEST=coremark_edgefix EXPECTED_CYCLES=383043
-make -C fpga verify-uart
-make -C fpga verify-loader BENCH=dhrystone ITERATIONS=1
-make -C fpga verify-loader BENCH=coremark ITERATIONS=1 EXPECTED_ERRORS=1
-make -C fpga verify-host
-```
-
-The BRAM check consumes an existing `tests/build/<name>/<name>.elf`/`.hex`
-pair, sets `TOHOST_ADDR` from the ELF, and runs the actual `cpu_top` wrapper.
-It checks the completion LEDs and timed-result writes, using isolated build
-directories. Both benchmarks pass and match the fixed-mode Python model's
-cycle counts exactly. Native simulation avoids the expensive Python CPU
-tracing; it is still simulation, not evidence from a physical board.
-
-The integrated UART uses 115200 baud, 8N1, with no flow control. On reset it
-sends `R`; `loadprog.py` then sends a `DHRV` header, payload length, binary and
-additive checksum. `K` accepts the image and starts the CPU; `E` rejects it.
-The same open serial connection prints benchmark output and a final
-`DHRUTV_RESULT` line, which the host tool saves as JSON. The exact protocol,
-terminal setup and recovery behavior are in [UART_PLAN.md](UART_PLAN.md).
+The CPU has completed board runs for the loader greeting, baked Dhrystone,
+UART-loaded `hello_uart`, and CoreMark performance and validation modes. Current
+CoreMark results and the remaining Dhrystone measurements are recorded in
+[benchmarking](../tests/bench/BENCHMARKING.md). The UART and loader command
+sequence is in [QUICKSTART.md](QUICKSTART.md); register-level details are in
+[UART_PLAN.md](UART_PLAN.md).
 
 ## Reading the board
 
